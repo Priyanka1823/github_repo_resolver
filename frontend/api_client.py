@@ -4,10 +4,27 @@ import requests
 API_BASE_URL = "http://127.0.0.1:8000"
 
 
-def create_task(issue: str):
+# def create_task(issue: str):
+#     response = requests.post(
+#         f"{API_BASE_URL}/tasks",
+#         json={"issue": issue},
+#         timeout=300,
+#     )
+#     response.raise_for_status()
+#     return response.json()
+
+def create_task(
+    issue: str,
+    repository_id: str | None = None,
+    branch: str | None = None,
+):
     response = requests.post(
         f"{API_BASE_URL}/tasks",
-        json={"issue": issue},
+        json={
+            "issue": issue,
+            "repository_id": repository_id,
+            "branch": branch,
+        },
         timeout=300,
     )
     response.raise_for_status()
@@ -112,3 +129,14 @@ def get_repository_file_content(repository_id: str, file_path: str):
     )
     response.raise_for_status()
     return response.json()
+
+
+def rollback_task(task_id: str):
+    response = requests.post(
+        f"{API_BASE_URL}/tasks/{task_id}/rollback",
+        json={"confirmation": "rollback"},
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()
+

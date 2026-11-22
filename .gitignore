@@ -5,3 +5,8 @@ __pycache__/
 *.py[cod]
 artifacts/
 .codepilot_checkpoints/
+
+# CodePilot SQLite databases
+data/*.db
+data/*.db-shm
+data/*.db-wal
