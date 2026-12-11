@@ -9,10 +9,12 @@ It combines a **FastAPI backend**, **LangGraph agent workflow**,
 **Streamlit dashboard**. A human approval step keeps the developer in
 control before proposed changes are applied.
 
-> **Project status:** This README describes the current project workflow
-> and architecture discussed during development. Confirm
-> environment-variable names and any deployment-specific settings
-> against the current source code before publishing.
+## Demo Video
+
+Watch the CodePilot working demo here:
+
+[CodePilot Demo Video](https://drive.google.com/file/d/1ifWRMyj40cRyVvBLj9Zz5dPn2XjGugzz/view?usp=sharing)
+
 
 ## Key Features
 
@@ -35,6 +37,9 @@ control before proposed changes are applied.
     state and create a rollback commit.
 -   **Task persistence** --- store task information and workflow
     checkpoints using SQLite.
+-   **Git Integration:** --- Create local commits for approved fixes and rollback operations.
+-   **GitHub Push:** --- Push fix commits and rollback commits to the connected GitHub repository.
+-   **Rollback Support:** --- Restore the affected file to its previous state and create a rollback commit.
 
 ## Architecture
 
@@ -253,8 +258,8 @@ repository without GitHub credentials. Operations involving private
 repository cloning or pushing to GitHub require valid authentication and
 the appropriate repository permissions.
 
-For a public demonstration, use a dedicated demo repository containing
-sample code and no secrets. Do not expose personal access tokens or
+For a public demonstration, use a dedicated repository containing
+code and no secrets. Do not expose personal access tokens or
 other credentials in the frontend, logs, screenshots, or repository.
 
 ## Configuration and Data
