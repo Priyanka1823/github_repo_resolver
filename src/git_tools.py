@@ -153,6 +153,7 @@ def create_patch_checkpoint(
     return metadata
 
 
+
 def rollback_patch(
     repo_root: str | Path,
     checkpoint_id: str,
@@ -161,13 +162,14 @@ def rollback_patch(
     expected_branch: str,
 ) -> Path:
     """
-    Safely restore the original file.
+    Safely restore the original file and commit the rollback.
 
     Refuses rollback if:
-    - The file content differs from the expected patched version.
-    - The current Git branch differs from the patch branch.
-    - The target file has staged or unstaged changes.
-    - A later Git commit modified the target file.
+    - The checkpoint is invalid.
+    - The repository has existing local changes.
+    - The current branch differs from the patch branch.
+    - The target file has been modified by a later commit.
+    - The current file hash differs from the expected patched hash.
     """
 
     repo = Path(repo_root).resolve()
@@ -223,7 +225,7 @@ def rollback_patch(
 
     relative_path = target.relative_to(repo).as_posix()
 
-    # 1. Ensure rollback is happening on the original patch branch.
+    # 1. Verify the current branch.
     current_branch = get_current_branch(repo)
 
     if current_branch != expected_branch:
@@ -232,22 +234,22 @@ def rollback_patch(
             f"but current branch is '{current_branch}'."
         )
 
-    # 2. Refuse if the target file has local Git changes.
-    file_status = _run_git(
+    # 2. Require a clean repository before rollback.
+    # This prevents accidentally including unrelated user changes.
+    repository_status = _run_git(
         repo,
         "status",
         "--porcelain",
-        "--",
-        relative_path,
     )
 
-    if file_status:
+    if repository_status:
         raise GitOperationError(
-            "Rollback refused: the target file has staged or "
-            "unstaged Git changes."
+            "Rollback refused: repository has existing staged, "
+            "unstaged, or untracked changes. Clean or safely "
+            "preserve those changes before retrying."
         )
 
-    # 3. Ensure the CodePilot commit exists in the current branch history.
+    # 3. Ensure the CodePilot commit exists in current history.
     try:
         _run_git(
             repo,
@@ -262,7 +264,7 @@ def rollback_patch(
             "an ancestor of the current branch."
         ) from exc
 
-    # 4. Verify that the expected commit actually changed this file.
+    # 4. Verify that the expected commit changed this file.
     committed_files = _run_git(
         repo,
         "diff-tree",
@@ -296,7 +298,7 @@ def rollback_patch(
             "the target file."
         )
 
-    # 6. Verify the current file content.
+    # 6. Verify current file content.
     current = target.read_bytes()
 
     if _sha256(current) != expected_current_sha256:
@@ -305,7 +307,7 @@ def rollback_patch(
             "the patch was applied."
         )
 
-    # 7. Validate the original checkpoint snapshot.
+    # 7. Validate original checkpoint snapshot.
     snapshot_path = Path(metadata["snapshot_path"]).resolve()
 
     if not snapshot_path.is_file():
@@ -320,10 +322,43 @@ def rollback_patch(
             "Checkpoint snapshot failed integrity validation."
         )
 
-    # 8. Restore only the target file.
+    # 8. Restore original file.
     target.write_bytes(original)
 
+    # 9. Stage only the restored target file.
+    _run_git(
+        repo,
+        "add",
+        "--",
+        relative_path,
+    )
+
+    # 10. Commit only the restored target file.
+    _run_git(
+        repo,
+        "commit",
+        "--only",
+        "-m",
+        f"CodePilot: rollback task {checkpoint_id}",
+        "--",
+        relative_path,
+    )
+
+    # 11. Verify that the repository is clean.
+    final_status = _run_git(
+        repo,
+        "status",
+        "--porcelain",
+    )
+
+    if final_status:
+        raise GitOperationError(
+            "Rollback commit was created, but the repository "
+            "still has local changes. Check git status."
+        )
+
     return target
+
 
 # def rollback_patch(
 #     repo_root: str | Path,
@@ -562,3 +597,228 @@ def is_file_staged(
     )
 
     return bool(output.strip())
+
+
+def get_git_branches(repo_root: str | Path) -> list[dict]:
+    """Return local Git branches and identify the current branch."""
+
+    current = get_current_branch(repo_root)
+
+    output = _run_git(
+        repo_root,
+        "for-each-ref",
+        "--format=%(refname:short)|%(objectname:short)|%(committerdate:iso8601)",
+        "refs/heads/",
+    )
+
+    branches = []
+
+    for line in output.splitlines():
+        if not line:
+            continue
+
+        parts = line.split("|", 2)
+
+        branches.append({
+            "name": parts[0],
+            "commit": parts[1],
+            "last_commit_date": parts[2] if len(parts) > 2 else "",
+            "is_current": parts[0] == current,
+        })
+
+    return branches
+
+
+def get_git_commit_history(
+    repo_root: str | Path,
+    limit: int = 50,
+) -> list[dict]:
+    """Return recent Git commits."""
+
+    limit = max(1, min(limit, 100))
+
+    output = _run_git(
+        repo_root,
+        "log",
+        f"-{limit}",
+        "--format=%H|%h|%s|%an|%aI",
+    )
+
+    commits = []
+
+    for line in output.splitlines():
+        if not line:
+            continue
+
+        parts = line.split("|", 4)
+
+        if len(parts) == 5:
+            commits.append({
+                "commit_hash": parts[0],
+                "short_hash": parts[1],
+                "message": parts[2],
+                "author": parts[3],
+                "date": parts[4],
+            })
+
+    return commits
+
+
+def get_git_repository_info(repo_root: str | Path) -> dict:
+    """Return a summary of the Git repository."""
+
+    return {
+        "repository": str(get_git_root(repo_root)),
+        "current_branch": get_current_branch(repo_root),
+        "working_tree_clean": not bool(get_git_status(repo_root)),
+        "branches": get_git_branches(repo_root),
+        "commits": get_git_commit_history(repo_root),
+    }
+
+
+
+def push_current_branch(repo_root: str | Path) -> dict:
+    """
+    Push the current local branch to the GitHub remote.
+
+    Safety checks:
+    - Requires a valid Git repository.
+    - Requires a clean working tree.
+    - Requires an origin remote.
+    - Never force-pushes.
+    """
+
+    repo = get_git_root(repo_root)
+
+    # 1. Check the current branch.
+    branch = get_current_branch(repo)
+
+    if not branch:
+        raise GitOperationError(
+            "Cannot push: no branch is currently checked out."
+        )
+
+    # 2. Ensure there are no uncommitted changes.
+    status = get_git_status(repo)
+
+    if status:
+        raise GitOperationError(
+            "Cannot push: working tree has uncommitted changes. "
+            "Commit or safely preserve your changes first."
+        )
+
+    # 3. Check whether origin exists.
+    try:
+        remote_url = _run_git(repo, "remote", "get-url", "origin")
+    except GitOperationError as exc:
+        raise GitOperationError(
+            "Cannot push: no GitHub remote named 'origin' is configured."
+        ) from exc
+
+    if not remote_url:
+        raise GitOperationError(
+            "Cannot push: origin remote URL is empty."
+        )
+
+    # 4. Push the current branch.
+    # No --force or --force-with-lease is used.
+    # _run_git(
+    #     repo,
+    #     "push",
+    #     "--set-upstream",
+    #     "origin",
+    #     branch,
+    # )
+    push_output = _run_git(
+        repo,
+        "push",
+        "--set-upstream",
+        "origin",
+        branch,
+    )
+
+    return {
+        "success": True,
+        "branch": branch,
+        "remote": "origin",
+        "remote_url": remote_url,
+        "message": (
+            "Push completed successfully. "
+            + (push_output.strip() or "Everything is up-to-date.")
+        ),
+    }
+
+
+def get_git_commit_details(
+    repo_root: str | Path,
+    commit_hash: str,
+) -> dict:
+    """Return detailed information and code diff for a commit."""
+
+    repo = get_git_root(repo_root)
+
+    # Validate commit hash format.
+    if (
+        not commit_hash
+        or not 7 <= len(commit_hash) <= 64
+        or any(c not in "0123456789abcdefABCDEF" for c in commit_hash)
+    ):
+        raise GitOperationError("Invalid commit hash.")
+
+    # Verify that the commit exists.
+    _run_git(repo, "cat-file", "-e", f"{commit_hash}^{{commit}}")
+
+    # Get commit metadata.
+    metadata = _run_git(
+        repo,
+        "show",
+        "-s",
+        "--format=%H%n%h%n%s%n%an%n%aI%n%b",
+        commit_hash,
+    ).split("\n", 5)
+
+    if len(metadata) < 5:
+        raise GitOperationError("Could not read commit details.")
+
+    # Get changed files and insertion/deletion counts.
+    stats = _run_git(
+        repo,
+        "show",
+        "--format=",
+        "--numstat",
+        commit_hash,
+    )
+
+    changed_files = []
+
+    for line in stats.splitlines():
+        parts = line.split("\t", 2)
+
+        if len(parts) == 3:
+            changed_files.append({
+                "insertions": parts[0],
+                "deletions": parts[1],
+                "file": parts[2],
+            })
+
+    # Get actual code diff.
+    diff = _run_git(
+        repo,
+        "show",
+        "--format=",
+        "--no-ext-diff",
+        "--no-color",
+        commit_hash,
+        "--",
+    )
+
+    return {
+        "commit_hash": metadata[0],
+        "short_hash": metadata[1],
+        "message": metadata[2],
+        "author": metadata[3],
+        "date": metadata[4],
+        "description": metadata[5] if len(metadata) > 5 else "",
+        "changed_files": changed_files,
+        "diff": diff,
+    }

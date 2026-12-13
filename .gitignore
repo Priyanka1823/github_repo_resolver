@@ -1,12 +1,18 @@
 .venv/
 .env
+frontend/.venv-frontend/
+
+# Environment variables
+.env
+.env.*
+
 __pycache__/
 .pytest_cache/
+*.pyc
 *.py[cod]
 artifacts/
 .codepilot_checkpoints/
 
-# CodePilot SQLite databases
 data/*.db
 data/*.db-shm
 data/*.db-wal
