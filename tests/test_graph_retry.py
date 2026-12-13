@@ -104,7 +104,8 @@ def test_graph_retries_after_failed_verification(monkeypatch):
     assert "AssertionError" in proposal_calls[1]
 
     # Confirm that the second proposal passed verification.
-    assert result["status"] == "verified"
+    # assert result["status"] == "verified"
+    assert result["status"] == "verified", f"Graph result: {result}"
     assert result["attempts"] == 2
     assert result["tests_passed"] is True
 

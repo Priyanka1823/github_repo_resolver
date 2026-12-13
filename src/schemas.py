@@ -77,3 +77,27 @@ class PatchProposal(BaseModel):
         )
     )
 
+
+class RepositoryConnectRequest(BaseModel):
+    url: str = Field(
+        min_length=15,
+        max_length=500,
+        description="Public GitHub repository URL.",
+    )
+    branch: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Optional branch to clone. Defaults to the repository's default branch.",
+    )
+
+
+class RepositoryResponse(BaseModel):
+    repository_id: str
+    name: str
+    owner: str
+    url: str
+    branch: str
+    local_path: str
+    languages: list[str]
+    status: str
+
